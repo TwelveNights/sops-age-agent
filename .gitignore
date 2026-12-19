@@ -1,0 +1,4 @@
+sops-age-agent
+sops-age-agent.exe
+*.test
+coverage.out
