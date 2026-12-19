@@ -32,6 +32,11 @@ func defaultEndpoint() (string, error) {
 }
 
 func listenIPC(endpoint string) (*ipcServer, error) {
+	// Refuse to unlink a socket that a live daemon is already serving.
+	if conn, err := net.DialTimeout("unix", endpoint, 100*time.Millisecond); err == nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("agent already running on %s", endpoint)
+	}
 	_ = os.Remove(endpoint)
 	if err := os.MkdirAll(filepath.Dir(endpoint), 0o700); err != nil {
 		return nil, err

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -225,7 +226,7 @@ func runDaemon(endpoint string, defaultDur time.Duration) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if len(keyBuf) > 0 && time.Now().Before(expires) {
-				return "OK " + string(keyBuf), false
+				return "OK " + base64.StdEncoding.EncodeToString(keyBuf), false
 			}
 			zeroBytes(keyBuf)
 			keyBuf = nil
@@ -240,9 +241,13 @@ func runDaemon(endpoint string, defaultDur time.Duration) error {
 			if err != nil || secs <= 0 {
 				secs = int(defaultDur.Seconds())
 			}
+			decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(parts[2]))
+			if err != nil || len(decoded) == 0 {
+				return "ERR bad key encoding", false
+			}
 			mu.Lock()
 			zeroBytes(keyBuf)
-			keyBuf = []byte(strings.TrimSpace(parts[2]))
+			keyBuf = decoded
 			expires = time.Now().Add(time.Duration(secs) * time.Second)
 			mu.Unlock()
 			return "OK", false
@@ -264,6 +269,7 @@ func runDaemon(endpoint string, defaultDur time.Duration) error {
 		}
 	}
 
+	consecErrs := 0
 	for {
 		mu.Lock()
 		done := shutting
@@ -277,18 +283,39 @@ func runDaemon(endpoint string, defaultDur time.Duration) error {
 			triggerStop()
 			return nil
 		}
+		if err != nil {
+			mu.Lock()
+			done = shutting
+			mu.Unlock()
+			if done {
+				return nil
+			}
+			consecErrs++
+			if consecErrs >= 20 {
+				triggerStop()
+				return fmt.Errorf("ipc accept failed repeatedly: %w", err)
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		consecErrs = 0
 	}
 }
 
 func storeInDaemon(endpoint string, key []byte, ttl time.Duration) error {
-	resp, err := sendCommand(endpoint, fmt.Sprintf("SET %d %s", int(ttl.Seconds()), string(key)))
+	b64 := make([]byte, base64.StdEncoding.EncodedLen(len(key)))
+	base64.StdEncoding.Encode(b64, key)
+	defer zeroBytes(b64)
+
+	setReq := fmt.Sprintf("SET %d %s", int(ttl.Seconds()), string(b64))
+	resp, err := sendCommand(endpoint, setReq)
 	if err == nil && resp == "OK" {
 		return nil
 	}
 	if err := spawnDaemon(endpoint, ttl); err != nil {
 		return err
 	}
-	resp, err = sendCommand(endpoint, fmt.Sprintf("SET %d %s", int(ttl.Seconds()), string(key)))
+	resp, err = sendCommand(endpoint, setReq)
 	if err != nil {
 		return err
 	}
@@ -303,6 +330,15 @@ func parseSubcommandArgs(args []string, defaultDur time.Duration) (ttl time.Dura
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--" {
 			return ttl, args[i+1:], nil
+		}
+		if strings.HasPrefix(args[i], "--ttl=") {
+			raw := strings.TrimPrefix(args[i], "--ttl=")
+			d, parseErr := time.ParseDuration(raw)
+			if parseErr != nil || d <= 0 {
+				return 0, nil, fmt.Errorf("invalid duration %q (example: 30m, 1h)", raw)
+			}
+			ttl = d
+			continue
 		}
 		if args[i] == "--ttl" && i+1 < len(args) {
 			d, parseErr := time.ParseDuration(args[i+1])
@@ -324,8 +360,13 @@ func parseSubcommandArgs(args []string, defaultDur time.Duration) (ttl time.Dura
 
 func cmdGet(endpoint string, ttl time.Duration, explicitCmd []string) error {
 	if resp, err := sendCommand(endpoint, "GET"); err == nil && strings.HasPrefix(resp, "OK ") {
-		fmt.Println(strings.TrimPrefix(resp, "OK "))
-		return nil
+		decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(resp, "OK "))
+		if decErr == nil && len(decoded) > 0 {
+			defer zeroBytes(decoded)
+			_, _ = os.Stdout.Write(decoded)
+			_, _ = os.Stdout.Write([]byte("\n"))
+			return nil
+		}
 	}
 	argv, err := resolveFetchCommand(explicitCmd)
 	if err != nil {
@@ -337,7 +378,8 @@ func cmdGet(endpoint string, ttl time.Duration, explicitCmd []string) error {
 	}
 	defer zeroBytes(key)
 	_ = storeInDaemon(endpoint, key, ttl)
-	fmt.Println(string(key))
+	_, _ = os.Stdout.Write(key)
+	_, _ = os.Stdout.Write([]byte("\n"))
 	return nil
 }
 

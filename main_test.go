@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -35,11 +36,19 @@ func TestDaemonSetGetStatusLock(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	if resp, err := sendCommand(ep, "SET 5 AGE-SECRET-KEY-TEST123"); err != nil || resp != "OK" {
+	multiLineKey := "# created: 2026-01-01T00:00:00Z\n# public key: age1example\nAGE-SECRET-KEY-TEST123"
+	b64Key := base64.StdEncoding.EncodeToString([]byte(multiLineKey))
+
+	if resp, err := sendCommand(ep, "SET 5 "+b64Key); err != nil || resp != "OK" {
 		t.Fatalf("SET failed: resp=%q err=%v", resp, err)
 	}
-	if resp, err := sendCommand(ep, "GET"); err != nil || resp != "OK AGE-SECRET-KEY-TEST123" {
+	resp, err := sendCommand(ep, "GET")
+	if err != nil || !strings.HasPrefix(resp, "OK ") {
 		t.Fatalf("GET failed: resp=%q err=%v", resp, err)
+	}
+	gotBytes, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(resp, "OK "))
+	if err != nil || string(gotBytes) != multiLineKey {
+		t.Fatalf("multi-line key mismatch: got=%q err=%v", string(gotBytes), err)
 	}
 	if resp, err := sendCommand(ep, "STATUS"); err != nil || !strings.HasPrefix(resp, "UNLOCKED ") {
 		t.Fatalf("STATUS failed: resp=%q err=%v", resp, err)
@@ -76,7 +85,8 @@ func TestDaemonAutoExpiry(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	if resp, err := sendCommand(ep, "SET 1 AGE-SECRET-KEY-EXPIRE"); err != nil || resp != "OK" {
+	b64Exp := base64.StdEncoding.EncodeToString([]byte("AGE-SECRET-KEY-EXPIRE"))
+	if resp, err := sendCommand(ep, "SET 1 "+b64Exp); err != nil || resp != "OK" {
 		t.Fatalf("SET failed: resp=%q err=%v", resp, err)
 	}
 
@@ -99,7 +109,7 @@ func TestSplitAndParseArgs(t *testing.T) {
 		t.Fatalf("unexpected argv: %#v", argv)
 	}
 
-	ttl, cmd, err := parseSubcommandArgs([]string{"--ttl", "15m", "--", "op", "read", "op://Vault/Item/key"}, 30*time.Minute)
+	ttl, cmd, err := parseSubcommandArgs([]string{"--ttl=15m", "--", "op", "read", "op://Vault/Item/key"}, 30*time.Minute)
 	if err != nil {
 		t.Fatalf("parseSubcommandArgs error: %v", err)
 	}

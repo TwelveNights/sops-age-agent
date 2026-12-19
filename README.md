@@ -35,13 +35,15 @@ Point `SOPS_AGE_KEY_CMD` to `sops-age-agent get` followed by `--` and your secre
 ### Windows (PowerShell)
 
 ```powershell
-# Example with 1Password CLI
+# Example with 1Password CLI (when sops-age-agent is on PATH)
 [Environment]::SetEnvironmentVariable(
   "SOPS_AGE_KEY_CMD",
   "sops-age-agent get -- op read op://Vault/sops-age/private_key",
   "User"
 )
 ```
+
+> **Windows path note:** SOPS parses `SOPS_AGE_KEY_CMD` with POSIX-style `shlex`, which treats backslashes as escapes. If you specify a full executable path on Windows, use **forward slashes** (e.g., `C:/path/to/sops-age-agent.exe get -- ...`) or place `sops-age-agent.exe` on `PATH`.
 
 ### Linux / macOS (Bash / Zsh)
 
@@ -71,7 +73,8 @@ sops-age-agent lock                                    # Immediately zero RAM an
 
 ## Security Model
 
-- The cached key lives only inside the detached daemon process's heap memory and is overwritten with zeros upon `lock`, `SIGINT`/`SIGTERM`, or TTL expiration.
+- The cached key lives only inside the detached daemon process's memory and is overwritten with zeros upon `lock`, `SIGINT`/`SIGTERM`, or TTL expiration. *(As with any garbage-collected Go process, transient heap copies may exist until collected, and OS swap/hibernation is outside process control; the daemon exits cleanly upon lock/expiry so the OS reclaims its address space.)*
+- Multi-line `age` key files (comments, public-key headers, or multiple identities) are preserved intact via base64 IPC framing.
 - Any process running as your **same OS user** can request the key while the agent is unlocked (the same trust boundary as `ssh-agent` or `gpg-agent`). Other local OS users and remote network clients are denied access by the OS IPC ACL.
 - Choose a short TTL (e.g. `15m`–`30m`) and run `sops-age-agent lock` when finished with sensitive work.
 
